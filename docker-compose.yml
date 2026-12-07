@@ -1,0 +1,108 @@
+name: otmar-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-otmar_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_this_local_password}
+      POSTGRES_DB: ${POSTGRES_DB:-postgres}
+      LOGTO_DB_NAME: ${LOGTO_DB_NAME:-logto}
+      LOGTO_DB_USER: ${LOGTO_DB_USER:-logto}
+      LOGTO_DB_PASSWORD: ${LOGTO_DB_PASSWORD:-change_this_logto_password}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init/10-create-logto-database.sh:/docker-entrypoint-initdb.d/10-create-logto-database.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  logto:
+    image: svhd/logto:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${LOGTO_PORT:-3001}:3001"
+      - "${LOGTO_ADMIN_PORT:-3002}:3002"
+    environment:
+      TRUST_PROXY_HEADER: "1"
+      CI: "true"
+      DB_URL: postgresql://${LOGTO_DB_USER:-logto}:${LOGTO_DB_PASSWORD:-change_this_logto_password}@postgres:5432/${LOGTO_DB_NAME:-logto}
+      ENDPOINT: ${LOGTO_ENDPOINT:-http://localhost:3001}
+      ADMIN_ENDPOINT: ${LOGTO_ADMIN_ENDPOINT:-http://localhost:3002}
+    entrypoint: ["sh", "-c", "npm run cli db seed -- --swe && npm start"]
+    volumes:
+      - logto_data:/etc/logto
+    healthcheck:
+      test: ["CMD", "node", "-e", 'const net = require("node:net"); const socket = net.connect(3001, "127.0.0.1", () => { socket.destroy(); process.exit(0); }); socket.on("error", () => process.exit(1));']
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+  object-storage:
+    image: rustfs/rustfs:latest
+    restart: unless-stopped
+    depends_on:
+      rustfs-volume-permissions:
+        condition: service_completed_successfully
+    ports:
+      - "${OBJECT_STORAGE_API_PORT:-9000}:9000"
+      - "${OBJECT_STORAGE_CONSOLE_PORT:-9001}:9001"
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: "*"
+      RUSTFS_ACCESS_KEY: ${OBJECT_STORAGE_ACCESS_KEY:-otmar_dev}
+      RUSTFS_SECRET_KEY: ${OBJECT_STORAGE_SECRET_KEY:-change_this_storage_password}
+      RUSTFS_OBS_LOGGER_LEVEL: info
+      RUSTFS_OBS_LOG_DIRECTORY: /app/logs
+      RUSTFS_UNSAFE_BYPASS_DISK_CHECK: "false"
+    volumes:
+      - rustfs_data:/data
+      - rustfs_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  rustfs-volume-permissions:
+    image: alpine:3.22
+    restart: "no"
+    user: "0:0"
+    command: ["sh", "-c", "chown -R 10001:10001 /data /app/logs"]
+    volumes:
+      - rustfs_data:/data
+      - rustfs_logs:/app/logs
+
+volumes:
+  postgres_data:
+  redis_data:
+  logto_data:
+  rustfs_data:
+  rustfs_logs:
